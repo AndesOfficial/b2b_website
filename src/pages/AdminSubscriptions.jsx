@@ -117,6 +117,7 @@ const EMPTY = {
 
 function PlanModal({ plan, nextOrder, onClose, onSaved, collectionName = "subscription_plans" }) {
   const isSociety = collectionName === "society_plans";
+  const isStudent = collectionName === "student_plans";
   const isNew = !plan;
   const [form, setForm] = useState(() => plan
     ? {
@@ -204,7 +205,7 @@ function PlanModal({ plan, nextOrder, onClose, onSaved, collectionName = "subscr
         active: !!form.active,
         updatedAt: serverTimestamp(),
       };
-      const id = isNew ? `${isSociety ? "soc" : "plan"}_${slug(data.label) || kind}_${Date.now().toString(36)}` : plan.id;
+      const id = isNew ? `${isSociety ? "soc" : isStudent ? "stu" : "plan"}_${slug(data.label) || kind}_${Date.now().toString(36)}` : plan.id;
       const batch = writeBatch(db);
       if (isNew) batch.set(doc(db, collectionName, id), { ...data, createdAt: serverTimestamp() });
       else batch.update(doc(db, collectionName, id), data);
@@ -228,7 +229,7 @@ function PlanModal({ plan, nextOrder, onClose, onSaved, collectionName = "subscr
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4">
       <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-extrabold text-slate-900">{isNew ? (isSociety ? "New society plan" : "New subscription plan") : (isSociety ? "Edit society plan" : "Edit plan")}</h2>
+          <h2 className="text-lg font-extrabold text-slate-900">{isNew ? (isSociety ? "New society plan" : isStudent ? "New student plan" : "New subscription plan") : (isSociety ? "Edit society plan" : isStudent ? "Edit student plan" : "Edit plan")}</h2>
           <button type="button" onClick={onClose} aria-label="Close" className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"><FiX size={20} /></button>
         </div>
 
@@ -336,7 +337,13 @@ function PlanModal({ plan, nextOrder, onClose, onSaved, collectionName = "subscr
             Set the original price to the regular plan's price so they see the saving. After this first plan they renew on the regular plans.
           </p>
         ) : null}
-        <p className={`mt-3 rounded-xl bg-amber-50 p-3 text-xs text-amber-800 ${isSociety ? "hidden" : ""}`}>
+        {isStudent ? (
+          <p className="mt-3 rounded-xl bg-emerald-50 p-3 text-xs text-emerald-800">
+            Student plans are shown on their own "Student plans" tab in the customer app, next to the regular plans. Any customer can open the tab
+            and buy one, so set the price you want students to pay. Only apps updated with the Student tab show them.
+          </p>
+        ) : null}
+        <p className={`mt-3 rounded-xl bg-amber-50 p-3 text-xs text-amber-800 ${isSociety || isStudent ? "hidden" : ""}`}>
           The current app only knows kg plans: it shows piece and "both" plans properly after the next app update. Raising the price of
           one of the 3 built-in plans makes payment activation fail on older apps, so raise those only once the new app is out.
         </p>
@@ -575,7 +582,8 @@ export default function AdminSubscriptions() {
   }, [navigate]);
   const [plans, setPlans] = useState(null);
   const [societyPlans, setSocietyPlans] = useState(null);
-  const [section, setSection] = useState("regular"); // regular | society
+  const [studentPlans, setStudentPlans] = useState(null);
+  const [section, setSection] = useState("regular"); // regular | society | student
   const [loadError, setLoadError] = useState("");
   const [actionError, setActionError] = useState("");
   const [editing, setEditing] = useState(undefined); // undefined: closed, null: new
@@ -613,14 +621,22 @@ export default function AdminSubscriptions() {
     (err) => setLoadError(err.message),
   ), []);
 
+  useEffect(() => onSnapshot(
+    collection(db, "student_plans"),
+    (snap) => setStudentPlans(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
+    (err) => setLoadError(err.message),
+  ), []);
+
   const isSocietySection = section === "society";
-  const coll = isSocietySection ? "society_plans" : "subscription_plans";
+  const isStudentSection = section === "student";
+  const coll = isSocietySection ? "society_plans" : isStudentSection ? "student_plans" : "subscription_plans";
   // Deleted plans stay in Firestore (for in-flight payments) but not on this page.
   const byOrder = (list) => (list || []).filter((p) => p.deleted !== true && !p.movedTo).sort(
     (a, b) => (Number(a.sortOrder) || 999) - (Number(b.sortOrder) || 999) || Number(a.kg) - Number(b.kg));
   const regularSorted = useMemo(() => byOrder(plans), [plans]);
   const societySorted = useMemo(() => byOrder(societyPlans), [societyPlans]);
-  const sorted = isSocietySection ? societySorted : regularSorted;
+  const studentSorted = useMemo(() => byOrder(studentPlans), [studentPlans]);
+  const sorted = isSocietySection ? societySorted : isStudentSection ? studentSorted : regularSorted;
   const nextOrder = sorted.reduce((m, p) => Math.max(m, Number(p.sortOrder) || 0), 0) + 1;
   const isActive = (p) => p.active !== false && p.isActive !== false;
 
@@ -701,7 +717,7 @@ export default function AdminSubscriptions() {
             {!isViewer && (
               <button type="button" onClick={() => setEditing(null)}
                 className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-sm font-bold text-white shadow hover:bg-blue-700">
-                <FiPlus size={16} /> {isSocietySection ? "New society plan" : "New plan"}
+                <FiPlus size={16} /> {isSocietySection ? "New society plan" : isStudentSection ? "New student plan" : "New plan"}
               </button>
             )}
           </div>
@@ -711,7 +727,7 @@ export default function AdminSubscriptions() {
           <SubscriptionsMasterSwitch isViewer={isViewer} />
           <SubscriptionHeroImage isViewer={isViewer} />
           <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
-            {[["regular", "Regular plans"], ["society", "Society plans"]].map(([k, label]) => (
+            {[["regular", "Regular plans"], ["society", "Society plans"], ["student", "Student plans"]].map(([k, label]) => (
               <button key={k} type="button" onClick={() => setSection(k)}
                 className={`rounded-lg px-4 py-2 text-sm font-bold ${section === k ? "bg-blue-600 text-white" : "text-slate-600 hover:bg-slate-50"}`}>
                 {label}
@@ -721,17 +737,21 @@ export default function AdminSubscriptions() {
           <p className="text-xs text-slate-500">
             {isSocietySection
               ? "For customers who signed up at a society stall with a stall code: a special price on their first plan. Regular customers never see these. After the first plan they renew on the regular plans."
-              : "For everyone else (and for society customers when they renew). First-purchase coupons below give a regular customer a lower price on their first plan only."}
+              : isStudentSection
+                ? "Plans for students, shown on a separate \"Student plans\" tab in the customer app. Any customer can open the tab and buy one. Only apps updated with the Student tab show them."
+                : "For everyone else (and for society customers when they renew). First-purchase coupons below give a regular customer a lower price on their first plan only."}
           </p>
           {isSocietySection && <StallCodesPanel isViewer={isViewer} />}
-          {!isSocietySection && <SubscriptionCouponsPanel isViewer={isViewer} plans={regularSorted} />}
+          {!isSocietySection && !isStudentSection && <SubscriptionCouponsPanel isViewer={isViewer} plans={regularSorted} />}
           {loadError && <p className="rounded-xl bg-red-50 p-3 text-sm font-semibold text-red-700">Could not load plans: {loadError}</p>}
           {actionError && <p className="rounded-xl bg-red-50 p-3 text-sm font-semibold text-red-700">{actionError}</p>}
-          {((isSocietySection ? societyPlans : plans) || null) && sorted.length === 0 && !loadError && (
+          {((isSocietySection ? societyPlans : isStudentSection ? studentPlans : plans) || null) && sorted.length === 0 && !loadError && (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
               {isSocietySection
                 ? "No society plans yet. Add the plans stall customers should see for their first purchase."
-                : "No plans yet, so the app shows its built-in plans (5, 10 and 20 kg). Once any plan is saved here, the app shows only the plans listed on this page."}
+                : isStudentSection
+                  ? "No student plans yet. Add the plans students should see; the Student tab appears in the app once at least one plan is on."
+                  : "No plans yet, so the app shows its built-in plans (5, 10 and 20 kg). Once any plan is saved here, the app shows only the plans listed on this page."}
             </div>
           )}
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -778,11 +798,13 @@ export default function AdminSubscriptions() {
                         className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50">
                         <FiEdit2 size={13} /> Edit
                       </button>
-                      <button type="button" onClick={() => movePlan(p)} disabled={busyId === p.id}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-50 disabled:opacity-50">
-                        <FiRepeat size={13} /> {isSocietySection ? "Move to Regular" : "Move to Society"}
-                      </button>
-                      {!isSocietySection && (
+                      {!isStudentSection && (
+                        <button type="button" onClick={() => movePlan(p)} disabled={busyId === p.id}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-50 disabled:opacity-50">
+                          <FiRepeat size={13} /> {isSocietySection ? "Move to Regular" : "Move to Society"}
+                        </button>
+                      )}
+                      {!isSocietySection && !isStudentSection && (
                         <button type="button" onClick={() => setDeleting(p)}
                           className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-bold text-red-600 hover:bg-red-50">
                           <FiTrash2 size={13} /> Delete
@@ -795,7 +817,7 @@ export default function AdminSubscriptions() {
             })}
           </div>
 
-          {!isSocietySection && <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+          {!isSocietySection && !isStudentSection && <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <h2 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
               <FiClock size={16} className="text-slate-400" /> Deletion history
             </h2>
