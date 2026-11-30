@@ -1,3 +1,4 @@
+import { withoutHiddenIssues } from "../utils/hiddenIssues";
 import { createContext, useContext, useState, useCallback, useEffect, useMemo } from "react";
 import { signInWithEmailAndPassword, signOut as firebaseSignOut, onAuthStateChanged, setPersistence, browserSessionPersistence } from "firebase/auth";
 import { auth, db } from "../firebase";
@@ -538,7 +539,8 @@ export function HostelAuthProvider({ children }) {
     });
 
     const merged = [...primaryRecordsMap.values()];
-    return merged.filter(isVisibleMergedOrder);
+    // Issues registered before the cutoff are hidden everywhere on the website.
+    return withoutHiddenIssues(merged.filter(isVisibleMergedOrder));
   }, [cartOrders, b2bOrders, hostelsOrders, firestoreEdits, websiteOrders, appComplaints, hostelComplaints, managerIssues, managerB2bEntries]);
 
   const orders = useMemo(() => {
