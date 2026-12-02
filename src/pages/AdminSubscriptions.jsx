@@ -48,9 +48,27 @@ export const PIECE_SERVICES = [
   { value: "shoe_cleaning", label: "Shoe Cleaning", unit: "pairs" },
 ];
 const KG_LABEL = Object.fromEntries(KG_SERVICES.map((s) => [s.value, s.label]));
+export const DISCOUNT_SERVICES = [
+  { value: "wash_iron", label: "Wash & Iron" },
+  { value: "wash_fold", label: "Wash & Fold" },
+  { value: "iron", label: "Iron" },
+  { value: "dry_cleaning", label: "Dry Cleaning" },
+  { value: "shoe_cleaning", label: "Shoe Cleaning" },
+];
+const DISCOUNT_LABEL = Object.fromEntries(DISCOUNT_SERVICES.map((s) => [s.value, s.label]));
+
+/** "10% off all services", "15% off Dry Cleaning, Iron", or "" when none. */
+export function discountText(p) {
+  const pct = Number(p?.discountPercent) || 0;
+  if (pct <= 0) return "";
+  const names = p.discountScope === "categories"
+    ? (p.discountServices || []).map((k) => DISCOUNT_LABEL[k]).filter(Boolean) : [];
+  return `${pct}% off ${names.length ? names.join(", ") : "all services"}`;
+}
 
 const PLAN_FIELDS = ["label", "subtitle", "kind", "kg", "kgService", "pieces", "pickups", "maxKgPerPickup", "turnaroundHours",
-  "highlights", "price", "originalPrice", "validityDays", "badge", "sortOrder", "active", "imageUrl"];
+  "highlights", "price", "originalPrice", "validityDays", "badge", "sortOrder", "active", "imageUrl",
+  "bonusText", "discountPercent", "discountScope", "discountServices"];
 const pick = (p) => (p ? Object.fromEntries(PLAN_FIELDS.filter((k) => p[k] !== undefined).map((k) => [k, p[k]])) : null);
 
 /** Audit record written in the same batch as the plan change. */
@@ -113,6 +131,7 @@ const EMPTY = {
   pieces: { iron: "", dry_cleaning: "", shoe_cleaning: "" },
   pickupCount: "", pickupPer: "month", maxKgPerPickup: "", turnaroundHours: "", highlights: "",
   price: "", originalPrice: "", validityDays: "30", badge: "", sortOrder: "", active: true,
+  bonusText: "", discountPercent: "", discountScope: "all", discountServices: [],
 };
 
 function PlanModal({ plan, nextOrder, onClose, onSaved, collectionName = "subscription_plans" }) {
@@ -129,6 +148,9 @@ function PlanModal({ plan, nextOrder, onClose, onSaved, collectionName = "subscr
         highlights: Array.isArray(plan.highlights) ? plan.highlights.join("\n") : "", imageUrl: plan.imageUrl ?? "",
         price: plan.price ?? "", originalPrice: plan.originalPrice ?? "", validityDays: plan.validityDays ?? 30,
         badge: plan.badge ?? "", sortOrder: plan.sortOrder ?? "", active: plan.active !== false && plan.isActive !== false,
+        bonusText: plan.bonusText ?? "", discountPercent: plan.discountPercent || "",
+        discountScope: plan.discountScope === "categories" ? "categories" : "all",
+        discountServices: Array.isArray(plan.discountServices) ? plan.discountServices : [],
       }
     : { ...EMPTY, sortOrder: String(nextOrder) });
   const [saving, setSaving] = useState(false);
@@ -145,6 +167,10 @@ function PlanModal({ plan, nextOrder, onClose, onSaved, collectionName = "subscr
   };
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value }));
   const setPiece = (k) => (e) => setForm((f) => ({ ...f, pieces: { ...f.pieces, [k]: e.target.value } }));
+  const toggleDiscountService = (v) => setForm((f) => ({
+    ...f,
+    discountServices: f.discountServices.includes(v) ? f.discountServices.filter((x) => x !== v) : [...f.discountServices, v],
+  }));
 
   const kind = form.kind;
   const usesKg = kind !== "piece";
@@ -177,6 +203,10 @@ function PlanModal({ plan, nextOrder, onClose, onSaved, collectionName = "subscr
     if (!(price > 0)) return setError("Enter a price above 0.");
     if (price < floor) return setError(`Price must be at least ₹${floor} for what this plan includes.`);
     if (!isNaN(original) && original < price) return setError("Original price can't be lower than the price (leave it empty for no strike-through).");
+    const discountPct = form.discountPercent === "" ? 0 : num(form.discountPercent);
+    if (!(discountPct >= 0 && discountPct <= 100)) return setError("Discount must be between 0 and 100%.");
+    if (discountPct > 0 && form.discountScope === "categories" && form.discountServices.length === 0)
+      return setError("Pick at least one service for the discount, or choose All services.");
     if (!isNew && Number(plan.price) > 0 && price < Number(plan.price) * 0.7 &&
       !window.confirm(`This cuts the price from ₹${plan.price} to ₹${price} (more than 30% off). Customers pay the new price straight away. Continue?`)) return;
 
@@ -201,6 +231,10 @@ function PlanModal({ plan, nextOrder, onClose, onSaved, collectionName = "subscr
         price, validityDays: Math.round(validityDays),
         originalPrice: isNaN(original) ? price : original,
         badge: String(form.badge).trim(),
+        bonusText: String(form.bonusText).trim().slice(0, 80),
+        discountPercent: discountPct > 0 ? Math.round(discountPct) : 0,
+        discountScope: discountPct > 0 && form.discountScope === "categories" ? "categories" : "all",
+        discountServices: discountPct > 0 && form.discountScope === "categories" ? form.discountServices : [],
         sortOrder: isNaN(num(form.sortOrder)) ? nextOrder : num(form.sortOrder),
         active: !!form.active,
         updatedAt: serverTimestamp(),
@@ -313,6 +347,29 @@ function PlanModal({ plan, nextOrder, onClose, onSaved, collectionName = "subscr
               </div>
             </div>
           </div>
+          <div className="col-span-2 rounded-xl border border-amber-200 bg-amber-50/50 p-3">
+            <label className={lab}>Bonus (optional)</label>
+            <input className={field} maxLength={80} value={form.bonusText} onChange={set("bonusText")}
+              placeholder="e.g. 2 kg extra free, or 1 free shoe cleaning" />
+            <label className={`${lab} mt-3`}>Discount (optional)</label>
+            <div className="grid grid-cols-3 gap-3">
+              <input className={field} type="number" min="0" max="100" step="1" value={form.discountPercent}
+                onChange={set("discountPercent")} placeholder="% off" />
+              <select className={`${field} col-span-2`} value={form.discountScope} onChange={set("discountScope")}>
+                <option value="all">On all services</option>
+                <option value="categories">On specific services</option>
+              </select>
+            </div>
+            {form.discountScope === "categories" && (
+              <div className="mt-2 flex flex-wrap gap-2">
+                {DISCOUNT_SERVICES.map((s) => (
+                  <button key={s.value} type="button" onClick={() => toggleDiscountService(s.value)}
+                    className={chip(form.discountServices.includes(s.value))}>{s.label}</button>
+                ))}
+              </div>
+            )}
+            <p className="mt-2 text-[11px] text-slate-400">Leave both empty and nothing is shown to customers.</p>
+          </div>
           <div className="col-span-2">
             <label className={lab}>Extra highlights (one per line, up to 6)</label>
             <textarea className={field} rows={3} value={form.highlights} onChange={set("highlights")} placeholder={"Free pickup and delivery\nPriority handling"} />
@@ -322,6 +379,12 @@ function PlanModal({ plan, nextOrder, onClose, onSaved, collectionName = "subscr
         <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm">
           <p className="mb-1 text-xs font-bold uppercase tracking-wide text-slate-500">What customers will see</p>
           <p className="font-bold text-slate-900">Includes: {includes.join(" + ") || "—"}</p>
+          {form.bonusText.trim() && <p className="mt-1 font-semibold text-amber-700">Bonus: {form.bonusText.trim()}</p>}
+          {Number(form.discountPercent) > 0 && (
+            <p className="mt-1 font-semibold text-emerald-700">
+              {discountText({ discountPercent: form.discountPercent, discountScope: form.discountScope, discountServices: form.discountServices })}
+            </p>
+          )}
           <ul className="mt-2 list-disc space-y-0.5 pl-5 text-slate-600">
             {String(form.highlights).split("\n").map((s) => s.trim()).filter(Boolean).slice(0, 6).map((h) => <li key={`h-${h}`}>{h}</li>)}
             {planRules(preview).map((r) => <li key={r}>{r}</li>)}
@@ -791,6 +854,8 @@ export default function AdminSubscriptions() {
                     {Number(p.turnaroundHours) > 0 ? ` · ${p.turnaroundHours}h turnaround` : ""}
                   </p>
                   {p.badge ? <p className="mt-2 inline-block rounded-md bg-blue-50 px-2 py-0.5 text-xs font-bold text-blue-700">{p.badge}</p> : null}
+                  {p.bonusText ? <p className="mt-1 text-xs font-bold text-amber-700">Bonus: {p.bonusText}</p> : null}
+                  {discountText(p) ? <p className="mt-1 text-xs font-bold text-emerald-700">{discountText(p)}</p> : null}
                   <p className="mt-2 text-[11px] text-slate-400">Order {p.sortOrder ?? "—"} · {p.id}</p>
                   {!isViewer && (
                     <div className="mt-4 flex gap-2">
