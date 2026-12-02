@@ -8,7 +8,7 @@ import AdminSidebar from "../components/Layout/AdminSidebar";
 import StallCodesPanel from "../components/Services/StallCodesPanel";
 import SubscriptionCouponsPanel from "../components/Services/SubscriptionCouponsPanel";
 import SubscriptionHeroImage from "../components/Services/SubscriptionHeroImage";
-import { uploadServiceImage } from "../utils/serviceCatalog";
+import { serviceStatusOf, uploadServiceImage } from "../utils/serviceCatalog";
 import { useHostelAuth } from "../context/HostelAuthContext";
 
 // Plans the user app offers (`subscription_plans`). The app reads active plans;
@@ -48,27 +48,50 @@ export const PIECE_SERVICES = [
   { value: "shoe_cleaning", label: "Shoe Cleaning", unit: "pairs" },
 ];
 const KG_LABEL = Object.fromEntries(KG_SERVICES.map((s) => [s.value, s.label]));
-export const DISCOUNT_SERVICES = [
-  { value: "wash_iron", label: "Wash & Iron" },
-  { value: "wash_fold", label: "Wash & Fold" },
-  { value: "iron", label: "Iron" },
-  { value: "dry_cleaning", label: "Dry Cleaning" },
-  { value: "shoe_cleaning", label: "Shoe Cleaning" },
-];
-const DISCOUNT_LABEL = Object.fromEntries(DISCOUNT_SERVICES.map((s) => [s.value, s.label]));
+// Discounts can cover every service, whole categories, or chosen services.
+// The services come from the live catalog (`prices`); Premium is left out
+// because plans never include it.
+const catKey = (s) => String(s?.category || "general").trim().toLowerCase() || "general";
+const catLabel = (k) => String(k).split(/[\s_]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(" ");
+const CAT_ORDER = ["general", "dry cleaning", "dry_cleaning", "footwear", "household"];
 
-/** "10% off all services", "15% off Dry Cleaning, Iron", or "" when none. */
+/** Active catalog services grouped by category: [{ key, label, services: [{ id, name }] }]. */
+function groupCatalog(list) {
+  const groups = {};
+  for (const s of list || []) {
+    if (serviceStatusOf(s) !== "active") continue;
+    const key = catKey(s);
+    if (key === "premium") continue;
+    const base = String(s.serviceName || "").trim();
+    if (!base) continue;
+    const subs = (Array.isArray(s.subServices) ? s.subServices : []).filter((x) => serviceStatusOf(x) === "active" && String(x.name || "").trim());
+    const items = subs.length
+      ? subs.map((x) => ({ id: x.serviceId || `${s.id}_${x.name}`, name: `${base} – ${String(x.name).trim()}`, order: Number(s.displayOrder) || 999 }))
+      : [{ id: s.serviceId || s.id, name: base, order: Number(s.displayOrder) || 999 }];
+    (groups[key] ||= []).push(...items);
+  }
+  const rank = (k) => (CAT_ORDER.includes(k) ? CAT_ORDER.indexOf(k) : 99);
+  return Object.keys(groups)
+    .sort((x, y) => rank(x) - rank(y) || x.localeCompare(y))
+    .map((key) => ({
+      key, label: catLabel(key),
+      services: groups[key].sort((x, y) => x.order - y.order || x.name.localeCompare(y.name)),
+    }));
+}
+
+/** "10% off all services", "15% off Dry Cleaning, Footwear", or "" when none. */
 export function discountText(p) {
   const pct = Number(p?.discountPercent) || 0;
   if (pct <= 0) return "";
-  const names = p.discountScope === "categories"
-    ? (p.discountServices || []).map((k) => DISCOUNT_LABEL[k]).filter(Boolean) : [];
-  return `${pct}% off ${names.length ? names.join(", ") : "all services"}`;
+  const names = p.discountScope === "categories" ? p.discountCategoryNames
+    : p.discountScope === "services" ? p.discountServiceNames : [];
+  return `${pct}% off ${names?.length ? names.join(", ") : "all services"}`;
 }
 
 const PLAN_FIELDS = ["label", "subtitle", "kind", "kg", "kgService", "pieces", "pickups", "maxKgPerPickup", "turnaroundHours",
   "highlights", "price", "originalPrice", "validityDays", "badge", "sortOrder", "active", "imageUrl",
-  "bonusText", "discountPercent", "discountScope", "discountServices"];
+  "bonusText", "discountPercent", "discountScope", "discountCategories", "discountCategoryNames",
+  "discountServices", "discountServiceNames"];
 const pick = (p) => (p ? Object.fromEntries(PLAN_FIELDS.filter((k) => p[k] !== undefined).map((k) => [k, p[k]])) : null);
 
 /** Audit record written in the same batch as the plan change. */
@@ -131,7 +154,7 @@ const EMPTY = {
   pieces: { iron: "", dry_cleaning: "", shoe_cleaning: "" },
   pickupCount: "", pickupPer: "month", maxKgPerPickup: "", turnaroundHours: "", highlights: "",
   price: "", originalPrice: "", validityDays: "30", badge: "", sortOrder: "", active: true,
-  bonusText: "", discountPercent: "", discountScope: "all", discountServices: [],
+  bonusText: "", discountPercent: "", discountScope: "all", discountCategories: [], discountServices: [],
 };
 
 function PlanModal({ plan, nextOrder, onClose, onSaved, collectionName = "subscription_plans" }) {
@@ -149,13 +172,19 @@ function PlanModal({ plan, nextOrder, onClose, onSaved, collectionName = "subscr
         price: plan.price ?? "", originalPrice: plan.originalPrice ?? "", validityDays: plan.validityDays ?? 30,
         badge: plan.badge ?? "", sortOrder: plan.sortOrder ?? "", active: plan.active !== false && plan.isActive !== false,
         bonusText: plan.bonusText ?? "", discountPercent: plan.discountPercent || "",
-        discountScope: plan.discountScope === "categories" ? "categories" : "all",
+        discountScope: ["categories", "services"].includes(plan.discountScope) ? plan.discountScope : "all",
+        discountCategories: Array.isArray(plan.discountCategories) ? plan.discountCategories : [],
         discountServices: Array.isArray(plan.discountServices) ? plan.discountServices : [],
       }
     : { ...EMPTY, sortOrder: String(nextOrder) });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [imageFile, setImageFile] = useState(null);
+  const [catalog, setCatalog] = useState(null);
+  useEffect(() => onSnapshot(collection(db, "prices"),
+    (snap) => setCatalog(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
+    () => setCatalog([])), []);
+  const groups = useMemo(() => groupCatalog(catalog), [catalog]);
   const imagePreview = useMemo(() => (imageFile ? URL.createObjectURL(imageFile) : form.imageUrl || ""), [imageFile, form.imageUrl]);
   const pickImage = (e) => {
     const f = e.target.files?.[0];
@@ -167,9 +196,11 @@ function PlanModal({ plan, nextOrder, onClose, onSaved, collectionName = "subscr
   };
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value }));
   const setPiece = (k) => (e) => setForm((f) => ({ ...f, pieces: { ...f.pieces, [k]: e.target.value } }));
-  const toggleDiscountService = (v) => setForm((f) => ({
-    ...f,
-    discountServices: f.discountServices.includes(v) ? f.discountServices.filter((x) => x !== v) : [...f.discountServices, v],
+  const toggleIn = (key, v) => setForm((f) => ({
+    ...f, [key]: f[key].includes(v) ? f[key].filter((x) => x !== v) : [...f[key], v],
+  }));
+  const toggleGroup = (ids, on) => setForm((f) => ({
+    ...f, discountServices: on ? [...new Set([...f.discountServices, ...ids])] : f.discountServices.filter((x) => !ids.includes(x)),
   }));
 
   const kind = form.kind;
@@ -205,7 +236,9 @@ function PlanModal({ plan, nextOrder, onClose, onSaved, collectionName = "subscr
     if (!isNaN(original) && original < price) return setError("Original price can't be lower than the price (leave it empty for no strike-through).");
     const discountPct = form.discountPercent === "" ? 0 : num(form.discountPercent);
     if (!(discountPct >= 0 && discountPct <= 100)) return setError("Discount must be between 0 and 100%.");
-    if (discountPct > 0 && form.discountScope === "categories" && form.discountServices.length === 0)
+    if (discountPct > 0 && form.discountScope === "categories" && form.discountCategories.length === 0)
+      return setError("Pick at least one category for the discount, or choose All services.");
+    if (discountPct > 0 && form.discountScope === "services" && form.discountServices.length === 0)
       return setError("Pick at least one service for the discount, or choose All services.");
     if (!isNew && Number(plan.price) > 0 && price < Number(plan.price) * 0.7 &&
       !window.confirm(`This cuts the price from ₹${plan.price} to ₹${price} (more than 30% off). Customers pay the new price straight away. Continue?`)) return;
@@ -214,6 +247,8 @@ function PlanModal({ plan, nextOrder, onClose, onSaved, collectionName = "subscr
     setError("");
     try {
       const includes = planIncludes({ ...preview, kg: kgNum });
+      const discountScope = discountPct > 0 ? form.discountScope : "all";
+      const serviceNameById = Object.fromEntries(groups.flatMap((g) => g.services).map((x) => [x.id, x.name]));
       let imageUrl = form.imageUrl || "";
       if (imageFile) imageUrl = await uploadServiceImage(imageFile, `plan-${slug(String(form.label)) || kind}`);
       const data = {
@@ -233,8 +268,12 @@ function PlanModal({ plan, nextOrder, onClose, onSaved, collectionName = "subscr
         badge: String(form.badge).trim(),
         bonusText: String(form.bonusText).trim().slice(0, 80),
         discountPercent: discountPct > 0 ? Math.round(discountPct) : 0,
-        discountScope: discountPct > 0 && form.discountScope === "categories" ? "categories" : "all",
-        discountServices: discountPct > 0 && form.discountScope === "categories" ? form.discountServices : [],
+        discountScope,
+        discountCategories: discountScope === "categories" ? form.discountCategories : [],
+        discountCategoryNames: discountScope === "categories" ? form.discountCategories.map(catLabel) : [],
+        discountServices: discountScope === "services" ? form.discountServices : [],
+        discountServiceNames: discountScope === "services"
+          ? form.discountServices.map((id) => serviceNameById[id]).filter(Boolean) : [],
         sortOrder: isNaN(num(form.sortOrder)) ? nextOrder : num(form.sortOrder),
         active: !!form.active,
         updatedAt: serverTimestamp(),
@@ -357,17 +396,42 @@ function PlanModal({ plan, nextOrder, onClose, onSaved, collectionName = "subscr
                 onChange={set("discountPercent")} placeholder="% off" />
               <select className={`${field} col-span-2`} value={form.discountScope} onChange={set("discountScope")}>
                 <option value="all">On all services</option>
-                <option value="categories">On specific services</option>
+                <option value="categories">On whole categories</option>
+                <option value="services">On specific services</option>
               </select>
             </div>
+            {form.discountScope !== "all" && catalog === null && <p className="mt-2 text-xs text-slate-500">Loading services…</p>}
+            {form.discountScope !== "all" && catalog !== null && groups.length === 0 && (
+              <p className="mt-2 text-xs text-red-600">No active services found in the catalog.</p>
+            )}
             {form.discountScope === "categories" && (
               <div className="mt-2 flex flex-wrap gap-2">
-                {DISCOUNT_SERVICES.map((s) => (
-                  <button key={s.value} type="button" onClick={() => toggleDiscountService(s.value)}
-                    className={chip(form.discountServices.includes(s.value))}>{s.label}</button>
+                {groups.map((g) => (
+                  <button key={g.key} type="button" onClick={() => toggleIn("discountCategories", g.key)}
+                    className={chip(form.discountCategories.includes(g.key))}>
+                    {g.label} <span className="text-[11px] opacity-60">({g.services.length})</span>
+                  </button>
                 ))}
               </div>
             )}
+            {form.discountScope === "services" && groups.map((g) => {
+              const ids = g.services.map((x) => x.id);
+              const allOn = ids.every((id) => form.discountServices.includes(id));
+              return (
+                <div key={g.key} className="mt-3">
+                  <label className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-600">
+                    <input type="checkbox" checked={allOn} onChange={(e) => toggleGroup(ids, e.target.checked)} />
+                    {g.label} <span className="font-normal normal-case text-slate-400">({ids.length})</span>
+                  </label>
+                  <div className="mt-1 flex flex-wrap gap-2">
+                    {g.services.map((x) => (
+                      <button key={x.id} type="button" onClick={() => toggleIn("discountServices", x.id)}
+                        className={chip(form.discountServices.includes(x.id))}>{x.name}</button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
             <p className="mt-2 text-[11px] text-slate-400">Leave both empty and nothing is shown to customers.</p>
           </div>
           <div className="col-span-2">
@@ -382,7 +446,11 @@ function PlanModal({ plan, nextOrder, onClose, onSaved, collectionName = "subscr
           {form.bonusText.trim() && <p className="mt-1 font-semibold text-amber-700">Bonus: {form.bonusText.trim()}</p>}
           {Number(form.discountPercent) > 0 && (
             <p className="mt-1 font-semibold text-emerald-700">
-              {discountText({ discountPercent: form.discountPercent, discountScope: form.discountScope, discountServices: form.discountServices })}
+              {discountText({
+                discountPercent: form.discountPercent, discountScope: form.discountScope,
+                discountCategoryNames: form.discountCategories.map(catLabel),
+                discountServiceNames: groups.flatMap((g) => g.services).filter((x) => form.discountServices.includes(x.id)).map((x) => x.name),
+              })}
             </p>
           )}
           <ul className="mt-2 list-disc space-y-0.5 pl-5 text-slate-600">
